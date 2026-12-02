@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Session Health</title>
+<style>
+/* Tokens shared with dashboard/index.html so the two pages read as one system. */
+:root {
+  --bg: #0d1117; --surface: #161b22; --surface2: #1c2128;
+  --border: #21262d; --border2: #30363d;
+  --text: #e6edf3; --text2: #8b949e; --text3: #484f58;
+  --accent: #38d971; --accent-dim: #1a4a2e;
+  --warn: #c9a227; --warn-dim: #3a2e00;
+  --bad: #e85d4a; --bad-dim: #3d1010;
+  --mono: 'SF Mono','Fira Code','Cascadia Code',Consolas,'Courier New',monospace;
+  --sans: -apple-system,'Segoe UI',system-ui,sans-serif;
+  --radius: 6px;
+}
+*,*::before,*::after { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: var(--bg); color: var(--text); font-family: var(--sans);
+  padding: 20px 16px 48px; line-height: 1.45; -webkit-font-smoothing: antialiased;
+}
+.wrap { max-width: 880px; margin: 0 auto; }
+
+header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 4px; }
+h1 { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+.stamp { font-family: var(--mono); font-size: 11px; color: var(--text3); margin-left: auto; }
+
+button {
+  font-family: var(--sans); font-size: 12px; font-weight: 500; color: var(--text);
+  background: var(--surface2); border: 1px solid var(--border2);
+  border-radius: var(--radius); padding: 5px 11px; cursor: pointer;
+}
+button:hover:not(:disabled) { border-color: var(--text3); background: #262c34; }
+button:disabled { opacity: 0.4; cursor: default; }
+button.primary { border-color: var(--accent-dim); color: var(--accent); }
+button.danger  { border-color: var(--bad-dim); color: var(--bad); }
+.session-actions { display: flex; gap: 8px; }
+
+/* Verdict: the one line you read from across the room. */
+.verdict {
+  margin: 14px 0; padding: 14px 16px; border-radius: var(--radius);
+  border: 1px solid var(--border2); background: var(--surface);
+  display: flex; align-items: center; gap: 12px;
+}
+.verdict .dot { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+.verdict .headline { font-size: 17px; font-weight: 600; }
+.verdict .sub { font-size: 13px; color: var(--text2); margin-top: 2px; }
+.verdict.ok   { border-color: var(--accent-dim); } .verdict.ok .dot   { background: var(--accent); }
+.verdict.warn { border-color: var(--warn-dim); }   .verdict.warn .dot { background: var(--warn); }
+.verdict.bad  { border-color: var(--bad-dim); }    .verdict.bad .dot  { background: var(--bad); }
+
+h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
+     color: var(--text3); margin: 26px 0 10px; font-weight: 600; }
+
+/* Start-of-session checklist: ticks itself off from the process list. */
+.startup { background: var(--surface); border: 1px solid var(--border);
+           border-radius: var(--radius); padding: 6px 4px; }
+.startup.ready { padding: 0; border: none; background: none; }
+.check { display: flex; gap: 10px; padding: 7px 10px; align-items: flex-start; }
+.check .mark { font-family: var(--mono); font-size: 13px; flex: none; line-height: 1.35; }
+.check.ok .mark      { color: var(--accent); }
+.check.pending .mark { color: var(--warn); }
+.check.manual .mark  { color: var(--text3); }
+.check .label { font-size: 13px; font-weight: 600; flex: none; min-width: 150px; }
+.check.ok .label { font-weight: 500; color: var(--text2); }
+.check .body { font-size: 13px; color: var(--text2); }
+.check .action { color: var(--text); margin-top: 3px; }
+.check.manual .body, .check.manual .label { color: var(--text3); }
+.startup-summary { font-size: 13px; color: var(--text2); padding: 2px 0; cursor: pointer; }
+.startup-summary b { color: var(--accent); font-weight: 600; }
+
+.problem {
+  border-left: 3px solid var(--border2); background: var(--surface);
+  padding: 10px 14px; border-radius: 0 var(--radius) var(--radius) 0; margin-bottom: 8px;
+}
+.problem.critical { border-left-color: var(--bad); }
+.problem.warn     { border-left-color: var(--warn); }
+.problem.info     { border-left-color: var(--text3); }
+.problem .what { font-size: 14px; font-weight: 600; }
+.problem .hint { font-size: 13px; color: var(--text2); margin-top: 3px; }
+
+.svc {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 12px 14px; margin-bottom: 8px;
+}
+.svc.dim { opacity: 0.45; }
+.svc .top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.svc .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--text3); }
+.svc.flowing .dot { background: var(--accent); }
+.svc.idle .dot    { background: var(--text3); box-shadow: inset 0 0 0 1px var(--text2); }
+.svc.stalled .dot { background: var(--warn); }
+.svc.down .dot    { background: var(--bad); }
+.svc .name { font-size: 14px; font-weight: 600; }
+.svc .meta {
+  font-family: var(--mono); font-size: 10px; text-transform: uppercase;
+  letter-spacing: 0.06em; color: var(--text3);
+}
+.svc .actions { margin-left: auto; display: flex; gap: 6px; }
+.svc .headline { font-size: 13px; margin: 5px 0 0 19px; }
+.svc.flowing .headline { color: var(--accent); }
+.svc.stalled .headline { color: var(--warn); }
+.svc.down .headline    { color: var(--bad); }
+.svc .role { font-size: 12px; color: var(--text2); margin: 4px 0 0 19px; }
+.svc .detail {
+  margin: 6px 0 0 19px; font-family: var(--mono); font-size: 11px;
+  color: var(--text3); display: flex; flex-direction: column; gap: 2px;
+}
+.svc .log {
+  margin: 10px 0 0; background: #0a0d12; border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 8px 10px; max-height: 260px; overflow: auto;
+}
+.svc .log pre { font-family: var(--mono); font-size: 11px; color: var(--text2); white-space: pre-wrap; }
+.svc .log .none { font-size: 12px; color: var(--text3); }
+
+/* Confirm: every action states its real consequence before it happens. */
+.overlay {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.6);
+  display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 10;
+}
+.overlay[hidden] { display: none; }
+.dialog {
+  background: var(--surface); border: 1px solid var(--border2);
+  border-radius: 8px; padding: 18px 20px; max-width: 460px; width: 100%;
+}
+.dialog h3 { font-size: 16px; margin-bottom: 8px; }
+.dialog p { font-size: 13px; color: var(--text2); margin-bottom: 10px; }
+.dialog .alarm {
+  color: var(--bad); font-weight: 600; border-left: 3px solid var(--bad);
+  padding-left: 10px; margin-bottom: 12px; font-size: 13px;
+}
+.dialog .buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+
+.toast {
+  position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+  background: var(--surface2); border: 1px solid var(--border2); color: var(--text);
+  padding: 9px 14px; border-radius: var(--radius); font-size: 13px; z-index: 20;
+  max-width: 90vw;
+}
+.toast[hidden] { display: none; }
+.toast.bad { border-color: var(--bad); color: var(--bad); }
+
+footer { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--border);
+         font-size: 12px; color: var(--text3); }
+footer code { font-family: var(--mono); color: var(--text2); }
+footer p { margin-bottom: 6px; }
+
+@media (max-width: 560px) {
+  .stamp { margin-left: 0; order: 3; width: 100%; }
+  .svc .actions { margin-left: 0; width: 100%; margin-top: 8px; }
+  .svc .headline, .svc .role, .svc .detail { margin-left: 0; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Session Health</h1>
+    <div class="session-actions">
+      <button id="btn-start-all" class="primary">Start session</button>
+      <button id="btn-stop-all" class="danger">Stop session</button>
+    </div>
+    <span class="stamp" id="stamp">connecting…</span>
+  </header>
+
+  <div class="verdict" id="verdict">
+    <span class="dot"></span>
+    <div>
+      <div class="headline" id="verdict-headline">Loading…</div>
+      <div class="sub" id="verdict-sub"></div>
+    </div>
+  </div>
+
+  <div id="startup-wrap">
+    <h2 id="startup-head">Start of session</h2>
+    <div class="startup" id="startup"></div>
+  </div>
+
+  <div id="problems-wrap" hidden>
+    <h2 id="problems-head">Needs attention</h2>
+    <div id="problems"></div>
+  </div>
+
+  <h2>Services</h2>
+  <div id="services"></div>
+
+  <footer>
+    <p>Starting a service that is already running is refused: two collectors on one log
+       corrupt each other's position.</p>
+    <p>Closing the supervisor window does not stop anything — the services run detached.</p>
+  </footer>
+</div>
+
+<div class="overlay" id="overlay" hidden>
+  <div class="dialog">
+    <h3 id="dlg-title"></h3>
+    <p id="dlg-what"></p>
+    <div class="alarm" id="dlg-alarm" hidden></div>
+    <p id="dlg-cost"></p>
+    <div class="buttons">
+      <button id="dlg-cancel">Cancel</button>
+      <button id="dlg-go" class="danger">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script>
+// Built from location.host so the page works from a phone, the iPad or a second
+// PC -- never hard-code localhost here.
+const BASE = `${location.protocol}//${location.host}`;
+
+let latest = null;        // last health snapshot
+let openLog = null;       // which service's log is expanded
+let busy = false;         // an action is in flight
+let pending = null;       // confirm dialog callback
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+
+function toast(msg, bad) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'toast' + (bad ? ' bad' : '');
+  t.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { t.hidden = true; }, 5000);
+}
+
+// --- confirmation --------------------------------------------------------
+// Every action names its real consequence. The alarm line only appears when
+// the action would actually lose data right now.
+function confirmAction({ title, what, alarm, cost, onGo }) {
+  document.getElementById('dlg-title').textContent = title;
+  document.getElementById('dlg-what').textContent = what;
+  const a = document.getElementById('dlg-alarm');
+  a.textContent = alarm || '';
+  a.hidden = !alarm;
+  document.getElementById('dlg-cost').textContent = cost || '';
+  pending = onGo;
+  document.getElementById('overlay').hidden = false;
+}
+
+document.getElementById('dlg-cancel').onclick = () => {
+  document.getElementById('overlay').hidden = true;
+  pending = null;
+};
+document.getElementById('dlg-go').onclick = () => {
+  document.getElementById('overlay').hidden = true;
+  const go = pending; pending = null;
+  if (go) go();
+};
+
+async function post(path, body) {
+  if (busy) return;
+  busy = true;
+  try {
+    const r = await fetch(BASE + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await r.json();
+    if (data.results) {
+      const bad = data.results.filter(x => !x.ok);
+      toast(bad.length ? `${bad.length} did not start: ${bad.map(x => x.key).join(', ')}`
+                       : 'Done.', bad.length > 0);
+    } else {
+      toast(data.detail || (data.ok ? 'Done.' : 'Failed.'), !data.ok);
+    }
+  } catch (e) {
+    toast('Could not reach the supervisor.', true);
+  } finally {
+    busy = false;
+    refresh();
+  }
+}
+
+// --- actions -------------------------------------------------------------
+function serviceAction(svc, action) {
+  const live = latest && latest.gspro.live;
+  const losing = svc.critical && live && action !== 'start';
+  // restart_cost describes coming back up, so it belongs to a restart only.
+  // Showing "Safe, it resumes from its stored byte offset" under a STOP would
+  // contradict the warning directly above it -- a stop does not resume.
+  const cost = {
+    start: '',
+    restart: svc.restart_cost,
+    stop: 'Nothing already captured is affected, but nothing new is captured '
+        + 'until you start it again.',
+  }[action];
+  confirmAction({
+    title: `${action[0].toUpperCase() + action.slice(1)} ${svc.label}?`,
+    what: svc.role,
+    alarm: losing ? 'GSPro is playing right now. ' + svc.loss : null,
+    cost,
+    onGo: () => post(`/api/service/${action}`, { key: svc.key }),
+  });
+}
+
+document.getElementById('btn-start-all').onclick = () => confirmAction({
+  title: 'Start the session?',
+  what: `Starts every service in the ${latest ? latest.profile : 'current'} profile and stops any it leaves out. `
+      + 'Capture is never stopped, and anything already running is left alone.',
+  cost: '',
+  onGo: () => post('/api/session/start'),
+});
+
+document.getElementById('btn-stop-all').onclick = () => {
+  const live = latest && latest.gspro.live;
+  confirmAction({
+    title: 'Stop the session?',
+    what: 'Stops every service, collectors last.',
+    alarm: live ? 'GSPro is playing right now. Shots hit after this are lost for good — '
+                + 'GSPro overwrites its log and its own history is encrypted.' : null,
+    cost: 'Nothing already captured is affected.',
+    onGo: () => post('/api/session/stop'),
+  });
+};
+
+// --- rendering -----------------------------------------------------------
+function renderVerdict(data) {
+  const v = document.getElementById('verdict');
+  const problems = data.problems.filter(p => p.level !== 'info');
+  const critical = problems.filter(p => p.level === 'critical').length;
+
+  let cls, text;
+  if (critical) { cls = 'bad'; text = `${critical} problem${critical > 1 ? 's' : ''} losing data`; }
+  else if (problems.length) { cls = 'warn'; text = `${problems.length} thing${problems.length > 1 ? 's' : ''} to check`; }
+  else { cls = 'ok'; text = 'Everything is running'; }
+
+  v.className = 'verdict ' + cls;
+  document.getElementById('verdict-headline').textContent = text;
+  document.getElementById('verdict-sub').textContent =
+    `${data.gspro.summary} · ${data.gspro.build} build · ${data.profile} profile · log written ${data.gspro.log_written}`;
+}
+
+// Collapses to one line once everything verifiable passes, so it stays out of
+// the way mid-round but is one click from the full list.
+let startupOpen = null;   // null = follow readiness, true/false = user's choice
+
+function renderStartup(data) {
+  const s = data.startup;
+  if (!s) return;
+  const box = document.getElementById('startup');
+  const head = document.getElementById('startup-head');
+  const open = startupOpen === null ? !s.ready : startupOpen;
+
+  head.textContent = s.ready ? 'Start of session — ready' : 'Start of session';
+  box.replaceChildren();
+  box.className = 'startup' + (open ? '' : ' ready');
+
+  if (!open) {
+    const line = el('div', 'startup-summary');
+    line.append(document.createTextNode('✓ '));
+    const b = el('b', null, `${s.done} of ${s.checkable} checks passed`);
+    line.append(b, document.createTextNode(' — show the list'));
+    line.onclick = () => { startupOpen = true; render(); };
+    box.append(line);
+    return;
+  }
+
+  for (const item of s.items) {
+    const n = el('div', 'check ' + item.state);
+    n.append(el('span', 'mark', { ok: '✓', pending: '○', manual: '?' }[item.state]));
+    n.append(el('span', 'label', item.label));
+    const body = el('div', 'body');
+    body.append(el('div', null, item.detail));
+    if (item.action && item.state !== 'ok') body.append(el('div', 'action', item.action));
+    n.append(body);
+    box.append(n);
+  }
+  if (s.ready) {
+    const line = el('div', 'startup-summary', 'Hide the list');
+    line.onclick = () => { startupOpen = false; render(); };
+    box.append(line);
+  }
+}
+
+function renderProblems(data) {
+  const wrap = document.getElementById('problems-wrap');
+  const box = document.getElementById('problems');
+  box.replaceChildren();
+  if (!data.problems.length) { wrap.hidden = true; return; }
+  wrap.hidden = false;
+  // "Needs attention" over a lone info note contradicts a green verdict: with
+  // GSPro simply not running there is nothing to attend to.
+  document.getElementById('problems-head').textContent =
+    data.problems.some(p => p.level !== 'info') ? 'Needs attention' : 'Note';
+  for (const p of data.problems) {
+    const n = el('div', 'problem ' + p.level);
+    n.append(el('div', 'what', p.text));
+    if (p.hint) n.append(el('div', 'hint', p.hint));
+    box.append(n);
+  }
+}
+
+function actionButton(svc, action, cls) {
+  const b = el('button', cls, action[0].toUpperCase() + action.slice(1));
+  b.disabled = busy;
+  b.onclick = () => serviceAction(svc, action);
+  return b;
+}
+
+function renderServices(data) {
+  const box = document.getElementById('services');
+  box.replaceChildren();
+  for (const s of data.services) {
+    // A collector for the build that is not running is not a fault; show it faded.
+    const dim = (!s.expected && s.state === 'down') ? ' dim' : '';
+    const n = el('div', `svc ${s.state}${dim}`);
+
+    const top = el('div', 'top');
+    top.append(el('span', 'dot'));
+    top.append(el('span', 'name', s.label));
+
+    let meta = s.state;
+    if (s.pids.length) meta += `  pid ${s.pids.join(', ')}`;
+    if (s.pids.length && !s.managed) meta += '  adopted';
+    top.append(el('span', 'meta', meta));
+
+    const actions = el('div', 'actions');
+    if (s.can_start) {
+      if (s.pids.length) {
+        actions.append(actionButton(s, 'restart'));
+        actions.append(actionButton(s, 'stop', 'danger'));
+      } else {
+        actions.append(actionButton(s, 'start', 'primary'));
+      }
+      const logBtn = el('button', null, openLog === s.key ? 'Hide log' : 'Log');
+      logBtn.onclick = () => { openLog = openLog === s.key ? null : s.key; render(); loadLog(); };
+      actions.append(logBtn);
+    }
+    top.append(actions);
+    n.append(top);
+
+    n.append(el('div', 'headline', s.headline));
+    n.append(el('div', 'role', s.role));
+    if (s.detail && s.detail.length) {
+      const d = el('div', 'detail');
+      for (const line of s.detail) d.append(el('span', null, line));
+      n.append(d);
+    }
+
+    if (openLog === s.key) {
+      const log = el('div', 'log');
+      log.id = 'log-' + s.key;
+      log.append(el('div', 'none', 'loading…'));
+      n.append(log);
+    }
+    box.append(n);
+  }
+}
+
+async function loadLog() {
+  if (!openLog) return;
+  const key = openLog;
+  try {
+    const r = await fetch(`${BASE}/api/logs?key=${encodeURIComponent(key)}`, { cache: 'no-store' });
+    const data = await r.json();
+    const box = document.getElementById('log-' + key);
+    if (!box || openLog !== key) return;
+    box.replaceChildren();
+    if (!data.exists || !data.lines.length) {
+      // An adopted service wrote to its own console window; that output was
+      // never ours to keep. Restarting it from here starts capturing.
+      box.append(el('div', 'none',
+        'No captured log. This service was started outside the panel — restart it here to capture its output.'));
+    } else {
+      const pre = el('pre', null, data.lines.slice(-400).join('\n'));
+      box.append(pre);
+      box.scrollTop = box.scrollHeight;
+    }
+  } catch (e) { /* the next poll will retry */ }
+}
+
+function render() {
+  if (!latest) return;
+  renderVerdict(latest);
+  renderStartup(latest);
+  renderProblems(latest);
+  renderServices(latest);
+}
+
+async function refresh() {
+  const stamp = document.getElementById('stamp');
+  try {
+    const r = await fetch(BASE + '/api/health', { cache: 'no-store' });
+    const data = await r.json();
+    if (data.error) throw new Error(data.error);
+    latest = data;
+    render();
+    loadLog();
+    stamp.textContent = new Date().toLocaleTimeString();
+  } catch (e) {
+    // The panel losing its own server is information too -- say so plainly.
+    const v = document.getElementById('verdict');
+    v.className = 'verdict bad';
+    document.getElementById('verdict-headline').textContent = 'Health panel is not responding';
+    document.getElementById('verdict-sub').textContent =
+      'This page cannot reach ops/supervisor.py. The services themselves may still be fine.';
+    stamp.textContent = 'no connection';
+  }
+}
+
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

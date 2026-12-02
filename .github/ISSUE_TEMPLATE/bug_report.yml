@@ -1,0 +1,32 @@
+name: Bug or question
+description: Something does not work, or you are not sure how to do something
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please remove player names from anything you attach: logs, screenshots and databases show them.
+  - type: input
+    id: gspro
+    attributes:
+      label: GSPro version
+    validations:
+      required: true
+  - type: input
+    id: monitor
+    attributes:
+      label: Launch monitor (or "mouse play")
+  - type: input
+    id: hardware
+    attributes:
+      label: Graphics card, and screen sizes (for example 2560x1440, 4:3 or 16:9)
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you tried
+      description: The step of the setup guide you were on, and what your assistant did.

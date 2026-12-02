@@ -1,0 +1,122 @@
+# bay-ops settings: the documented defaults. Put this machine's values in config.toml
+# beside this file (git-ignored); only the keys you set there replace these (tables merge key
+# by key). GSPRO_OPS_CONFIG=<file> names a different override file. `python ops_config.py`
+# shows what is in effect.
+#
+# Ops also reads bay-capture's config (its config.toml, or $GSPRO_SIM_CONFIG): the ports,
+# the database and GSPro's log folder it checks, the launch monitor. Anything set here wins.
+# Use single quotes for Windows paths so backslashes are taken literally.
+
+[datacollect]
+# The bay-capture folder: services run from it, logs go in it, relative paths in its config are
+# taken from it. Relative to this folder; $GSPRO_DC_HOME overrides.
+dir = "../bay-capture"
+
+[paths]
+# Used by open_windows.py to open the session's Chrome windows.
+chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+
+[services]
+# What "Start session" launches and what the health panel expects to be running:
+# the "play" profile, used unless another one is picked (below).
+#
+# The default is the basic set: rounds, shots and scores from GSPro's own files,
+# and the scoreboard. It needs no extra hardware or software. Add the others one
+# at a time, after setting each up (SETUP.md in bay-capture), by
+# writing the whole list in config.toml (a list replaces this one):
+#   wire   -- club speed/path off the launch-monitor link (needs Npcap + Wireshark)
+#   hud    -- screen-captures the lie slope and wind into the database ([hud])
+#   tv     -- bay-tv: GSPro's screen as a live picture (needs ffmpeg and a GPU encoder)
+#   floor  -- bay-floor: the floor projection page (own repo)
+#   ipad   -- bay-remote: the iPad remote (keystrokes and clicks into GSPro; own repo)
+#   cpu    -- per-process CPU log, for diagnosing a CPU-bound PC
+# The basic set:
+#   collector, collector_beta -- both run every session, each on its own build's log; the one for
+#              the build not in play just waits
+#   round_files -- GSPro's round and settings files, and player 1's name
+#   course  -- keeps each course's small data files as they were, once per distinct content (a course
+#              update overwrites them)
+#   projector -- turns what was captured into rounds and shots
+#   context -- bay-rules: scorecards, skins, statistics, the turn in play and the event log,
+#              derived from what the projector wrote
+#   api_v1  -- bay-api: the read-only /v1 API the pages read (for trusted networks only; its
+#              own [access] settings say who it serves)
+#   api     -- the capture project's own API: the Verify page, bot sessions, recordings
+#   scoreboard -- bay-scoreboard: the dashboard pages
+enabled = ["collector", "collector_beta", "round_files", "course", "projector", "context",
+           "api", "api_v1", "scoreboard"]
+
+# Services that live in their own repo, by key: the script Ops starts (a path from this
+# folder) and the port it should answer on. They are listed in `enabled` like any other.
+#   scoreboard -- bay-scoreboard: the dashboard pages (Scoreboard, Shot List, History, TV tab, Ops, Verify)
+#   tv    -- bay-tv: GSPro's screen as a live picture (settings are in its config.toml)
+#   floor -- bay-floor: the floor projection page and its settings
+[services.external.context]
+script = "../bay-rules/context_service.py"
+
+[services.external.api_v1]
+script = "../bay-api/api_server.py"
+port = 7486             # keep equal to bay-api's [server] port
+
+[services.external.scoreboard]
+script = "../bay-scoreboard/scoreboard_server.py"
+port = 7485
+
+[services.external.tv]
+script = "../bay-tv/tv_server.py"
+port = 7482
+
+[services.external.floor]
+script = "../bay-floor/floor_server.py"
+port = 7483
+
+[services.external.ipad]
+script = "../bay-remote/ipad_server.py"
+port = 7484
+
+# Other session profiles, picked when the session starts:
+#   ops\start_managed.bat recording      (no argument = play)
+# Starting a profile also stops any running service it leaves out, so switching
+# from play to recording frees the CPU at once. What is captured is decided by play
+# alone: every profile runs exactly play's capture services (collector,
+# collector_beta, round_files, course, wire, hud), listed or not, because what is
+# not captured live is gone.
+# open_windows = false skips the Chrome windows ([[browser.windows]]).
+#
+# recording -- an unattended round filmed in OBS: capture only. The projector
+# is left off and caught up afterwards (python mcp\projector.py --once); api.py
+# stays up because the swing bot and the OBS clapperboard report to it, and with
+# no page open it costs next to nothing.
+[services.profiles.recording]
+enabled = ["api", "cpu"]
+open_windows = false
+
+
+[browser]
+# Chrome windows the session shortcut opens once the dashboard is up, each
+# maximised on its own screen. With none, it opens the scoreboard wherever
+# Chrome puts it. Screens are matched by monitor ID, since monitor numbers
+# reshuffle between boots: run
+#   python dashboard/open_windows.py --list
+# and use any part of an ID unique to that screen (the maker+model, e.g.
+# "ABC1234" for an Epson, or "XYZ5678" to tell two identical TVs apart), or
+# "primary". Tabs are paths on the dashboard or full URLs; the first one shows.
+# A window already showing its first page on that screen is not opened again.
+windows = []
+# Example: the floor page on the projector screen, the scoreboard on a TV.
+#   [[browser.windows]]
+#   screen = "ABC1234"
+#   tabs = ["http://localhost:7483/", "/tv"]     # the floor page is its own service; /tv is a dashboard page
+#
+#   [[browser.windows]]
+#   screen = "primary"
+#   tabs = ["/scoreboard"]
+
+
+[checklist]
+# Start-of-session checklist on the health panel.
+# HWiNFO sensor log, if you use HWiNFO: proves its logging is on (it can be open with it off).
+# Empty drops the item. For example: hwinfo_csv = '~/Desktop/hwinfo_log.CSV'
+hwinfo_csv = ''
+# Where the TV page should be opened, as the checklist tells you.
+tv_screen = "the TV screen"
