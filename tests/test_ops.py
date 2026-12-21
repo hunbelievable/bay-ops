@@ -60,7 +60,7 @@ class Profiles(unittest.TestCase):
         ops_config.PROFILE_FILE = self._file
         ops_config.CFG["services"]["profiles"] = self._profiles
 
-    LOGS = ("collector", "collector_beta", "round_files", "course")
+    LOGS = ("collector", "collector_beta", "round_files", "course", "streamer")
 
     def test_the_default_is_the_basic_set(self):
         self.assertEqual(ops_config.profile(), "play")

@@ -72,6 +72,9 @@ TCP_TABLE_OWNER_PID_LISTENER = 3
 TCP_TABLE_OWNER_PID_ALL = 5
 MIB_TCP_STATE_ESTAB = 5
 WIRE_PORT = sim_config.get("ports.open_connect")  # GSPconnect's Open Connect port on the loopback
+# GSPro's Streamer API (4.2.2 and later), on the loopback. The game fixes the port; a bay-capture from before the
+# streamer collector has no setting for it, and the panel must still come up beside one.
+STREAMER_PORT = sim_config.get("ports.streamer", 8095)
 
 
 # --------------------------------------------------------------------------
@@ -110,6 +113,11 @@ REGISTRY = [
             "A course update that lands while it is down: the file is overwritten and the old version is gone. Rounds already stored are unaffected.",
             False,
             "Safe. It rescans the Courses folder as soon as it starts and stores anything it has not seen."),
+    Service("streamer", "Streamer collector", "streamer_collector.py",
+            "Keeps every message of GSPro's own Streamer API, which 4.2.2 introduced and 4.2.4 added wind to. Earlier builds have none, so this only stands by.",
+            "Every message sent while it is down: GSPro keeps no history of them.",
+            False,
+            "Safe. It reconnects as soon as it starts; messages sent meanwhile are not repeated."),
     Service("hud", "HUD collector", "hud_collector.py",
             "Saves the ball-lie slope and wind strips off the GSPro screen whenever they change.",
             "The lie slope and wind for shots hit while it is down. Nothing else records them.",
@@ -582,6 +590,8 @@ def snapshot():
                 _hud_health(h)
             elif svc.key == "course":
                 _course_health(h)
+            elif svc.key == "streamer":
+                _streamer_health(h)
             elif svc.key == "context":
                 _context_health(h)
             elif svc.key == "cpu":
@@ -1015,6 +1025,20 @@ def _course_health(h):
     h["headline"] = "Watching the course files"
     h["detail"] = ["%d file version%s across %d course%s; the newest was captured %s." % (
         files, "" if files == 1 else "s", courses, "" if courses == 1 else "s", ago(iso_age(newest)))]
+
+
+def _streamer_health(h):
+    """Judged by the socket, never by silence: an older GSPro has no Streamer API, and a quiet hole is normal.
+    The stored rows cannot say whether it is connected: imported recordings have no `closed` row, nor does a
+    collector that was stopped while connected."""
+    last = qrow("SELECT received_at FROM raw_streamer_events WHERE kind='msg' ORDER BY id DESC LIMIT 1")
+    if connected_to(STREAMER_PORT):
+        h["state"] = "flowing"
+        h["headline"] = "Listening to GSPro"
+    else:
+        h["state"] = "idle"
+        h["headline"] = "Waiting for a GSPro with the Streamer API"
+    h["detail"] = ["Last message %s." % ago(iso_age(last[0])) if last else "Nothing received yet."]
 
 
 def _context_health(h):

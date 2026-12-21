@@ -36,6 +36,7 @@ chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 #   round_files -- GSPro's round and settings files, and player 1's name
 #   course  -- keeps each course's small data files as they were, once per distinct content (a course
 #              update overwrites them)
+#   streamer -- GSPro's own event stream (4.2.2 and later; stands by on older builds)
 #   projector -- turns what was captured into rounds and shots
 #   context -- bay-rules: scorecards, skins, statistics, the turn in play and the event log,
 #              derived from what the projector wrote
@@ -43,7 +44,7 @@ chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 #              own [access] settings say who it serves)
 #   api     -- the capture project's own API: the Verify page, bot sessions, recordings
 #   scoreboard -- bay-scoreboard: the dashboard pages
-enabled = ["collector", "collector_beta", "round_files", "course", "projector", "context",
+enabled = ["collector", "collector_beta", "round_files", "course", "streamer", "projector", "context",
            "api", "api_v1", "scoreboard"]
 
 # Services that live in their own repo, by key: the script Ops starts (a path from this
@@ -79,7 +80,7 @@ port = 7484
 # Starting a profile also stops any running service it leaves out, so switching
 # from play to recording frees the CPU at once. What is captured is decided by play
 # alone: every profile runs exactly play's capture services (collector,
-# collector_beta, round_files, course, wire, hud), listed or not, because what is
+# collector_beta, round_files, course, streamer, wire, hud), listed or not, because what is
 # not captured live is gone.
 # open_windows = false skips the Chrome windows ([[browser.windows]]).
 #
