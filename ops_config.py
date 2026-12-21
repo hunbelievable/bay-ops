@@ -128,7 +128,7 @@ def tool(dotted):
 # process) follows a profile picked later by start_managed.bat.
 PROFILE_FILE = ROOT / "local" / "session_profile.txt"
 DEFAULT_PROFILE = "play"
-CAPTURE_SERVICES = ("collector", "collector_beta", "round_files", "course", "wire", "hud")
+CAPTURE_SERVICES = ("collector", "collector_beta", "round_files", "course", "wire", "hud", "streamer")
 
 
 def profiles():

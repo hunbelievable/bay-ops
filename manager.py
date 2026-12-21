@@ -58,6 +58,7 @@ SCRIPTS = {
     "collector_beta": "mcp/collector_beta.py",
     "round_files":    "mcp/round_file_collector.py",
     "course":         "mcp/course_collector.py",
+    "streamer":       "mcp/streamer_collector.py",
     "projector":      "mcp/projector.py",
     "wire":           "mcp/wire_collector.py",
     "hud":            "mcp/hud_collector.py",
@@ -75,7 +76,7 @@ SCRIPTS.update(EXTERNAL)
 
 # Start order: capture first, so that if anything goes wrong while the rest is
 # still coming up, the lossless layer is already running.
-START_ORDER = [k for k in ("collector", "collector_beta", "round_files", "course", "hud", "projector", "context",
+START_ORDER = [k for k in ("collector", "collector_beta", "round_files", "course", "streamer", "hud", "projector", "context",
                            "wire", "api", "api_v1", "scoreboard", "tv", "ipad", "floor", "cpu") if k in SCRIPTS]
 
 # Stop order: reverse, so the collectors are the last thing standing.
