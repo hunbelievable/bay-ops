@@ -98,7 +98,7 @@ open_windows = false
 # maximised on its own screen. With none, it opens the scoreboard wherever
 # Chrome puts it. Screens are matched by monitor ID, since monitor numbers
 # reshuffle between boots: run
-#   python dashboard/open_windows.py --list
+#   python open_windows.py --list
 # and use any part of an ID unique to that screen (the maker+model, e.g.
 # "ABC1234" for an Epson, or "XYZ5678" to tell two identical TVs apart), or
 # "primary". Tabs are paths on the dashboard or full URLs; the first one shows.

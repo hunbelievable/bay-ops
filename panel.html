@@ -52,6 +52,14 @@ button.danger  { border-color: var(--bad-dim); color: var(--bad); }
 .verdict.warn { border-color: var(--warn-dim); }   .verdict.warn .dot { background: var(--warn); }
 .verdict.bad  { border-color: var(--bad-dim); }    .verdict.bad .dot  { background: var(--bad); }
 
+/* Outage banner: the services themselves are down. Nothing restarts itself, so this has to be loud. */
+.outage {
+  margin: 14px 0 0; padding: 14px 16px; border-radius: var(--radius);
+  background: var(--bad-dim); border: 2px solid var(--bad); color: var(--text);
+}
+.outage .what { font-size: 19px; font-weight: 700; color: var(--bad); }
+.outage .hint { font-size: 14px; margin-top: 4px; }
+
 h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
      color: var(--text3); margin: 26px 0 10px; font-weight: 600; }
 
@@ -164,6 +172,11 @@ footer p { margin-bottom: 6px; }
     </div>
     <span class="stamp" id="stamp">connecting…</span>
   </header>
+
+  <div class="outage" id="outage" role="alert" hidden>
+    <div class="what" id="outage-what"></div>
+    <div class="hint" id="outage-hint"></div>
+  </div>
 
   <div class="verdict" id="verdict">
     <span class="dot"></span>
@@ -339,7 +352,7 @@ function renderVerdict(data) {
   v.className = 'verdict ' + cls;
   document.getElementById('verdict-headline').textContent = text;
   document.getElementById('verdict-sub').textContent =
-    `${data.gspro.summary} · ${data.gspro.build} build · ${data.profile} profile · log written ${data.gspro.log_written}`;
+    `${data.gspro.summary} · ${data.gspro.build} · ${data.profile} profile · log written ${data.gspro.log_written}`;
 }
 
 // Collapses to one line once everything verifiable passes, so it stays out of
@@ -481,8 +494,17 @@ async function loadLog() {
   } catch (e) { /* the next poll will retry */ }
 }
 
+function renderOutage(data) {
+  const o = data.outage, box = document.getElementById('outage');
+  box.hidden = !(o && o.text);
+  if (box.hidden) return;
+  document.getElementById('outage-what').textContent = o.text;
+  document.getElementById('outage-hint').textContent = o.hint || '';
+}
+
 function render() {
   if (!latest) return;
+  renderOutage(latest);
   renderVerdict(latest);
   renderStartup(latest);
   renderProblems(latest);
@@ -501,6 +523,7 @@ async function refresh() {
     stamp.textContent = new Date().toLocaleTimeString();
   } catch (e) {
     // The panel losing its own server is information too -- say so plainly.
+    document.getElementById('outage').hidden = true;   // a stale outage line would be a guess now
     const v = document.getElementById('verdict');
     v.className = 'verdict bad';
     document.getElementById('verdict-headline').textContent = 'Health panel is not responding';

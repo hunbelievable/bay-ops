@@ -5,8 +5,8 @@ entry in config.toml is one Chrome window: its tabs in order (the first is the
 one showing), on the screen whose monitor ID contains `screen`. Monitor numbers
 reshuffle between boots, so screens are matched by ID, never by number:
 
-    python dashboard/open_windows.py --list     the screens and their IDs
-    python dashboard/open_windows.py            open the configured windows
+    python open_windows.py --list     the screens and their IDs
+    python open_windows.py            open the configured windows
 
 A window is skipped when that screen already has a Chrome window showing the
 first tab's page, so running the session shortcut twice does not stack copies.

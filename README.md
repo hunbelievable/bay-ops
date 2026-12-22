@@ -15,14 +15,17 @@ Split out of bay-capture (`ops/`, `cpu_logger.py`, `dashboard/open_windows.py`) 
 ```
 start_managed.bat              # the play profile: the panel, then every enabled service, then the windows
 start_managed.bat recording    # another profile from [services.profiles]
-python manager.py --plan       # what a start would run, nothing started (exit 1 if a script is missing)
+python manager.py --plan       # what a start would run, nothing started (exit 1 if a script is missing,
+                               # or the apps' settings disagree)
+python suite_check.py          # do the apps agree: every port, and every copied file
 python supervisor.py --detach  # just the panel, on http://<this PC>:7481/
 python cpu_logger.py --report <csv> --from 13:30 --to 15:45
 python ops_config.py           # what settings are in effect
 python -m unittest discover -s tests -t .
 ```
 
-The desktop shortcut still calls `bay-capture\ops\start_managed.bat`, a shim that forwards here.
+`bay-capture\ops\start_managed.bat` forwards here. Setup makes no desktop shortcut: for one, right-click
+`start_managed.bat` and send it to the desktop.
 Nothing leaves a window you can close by accident: the panel and every service are detached, with
 output in `bay-capture\logs\services\<key>.log`.
 

@@ -4,10 +4,10 @@ Runs as its own process on its own port deliberately: the monitor must not be
 one of the monitored. A control panel served by dashboard/api.py would be a
 blank page in exactly the case where api.py is the thing that needs restarting.
 
-    python ops/supervisor.py           http://localhost:7481
-    python ops/supervisor.py --port N
-    python ops/supervisor.py --start   start the session's services, then serve
-    python ops/supervisor.py --detach  run in the background, no window to close
+    python supervisor.py           http://localhost:7481
+    python supervisor.py --port N
+    python supervisor.py --start   start the session's services, then serve
+    python supervisor.py --detach  run in the background, no window to close
 
 Observation lives in health.py, lifecycle in manager.py; this file is only the
 wiring. It adopts whatever is already running at startup and never restarts

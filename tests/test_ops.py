@@ -198,6 +198,86 @@ class ProcessMatching(unittest.TestCase):
         self.assertEqual(health.pids_for(self.procs, "collector_beta.py"), [4])
 
 
+class TheRealServiceOnly(unittest.TestCase):
+    """A test copy of projector.py counted as a second projector. A service is its
+    configured script, started bare: a copy elsewhere, or the real file run with arguments, is not it."""
+
+    path = health.SCRIPT_PATHS["projector"]
+
+    def pids(self, *cmds):
+        procs = [(i + 1, "python.exe", c) for i, c in enumerate(cmds)]
+        with mock.patch.object(health, "parent_pids", lambda: {}):
+            return health.pids_for(procs, self.path)
+
+    def test_the_configured_path_matches(self):
+        self.assertEqual(self.pids(r"C:\Py\python.exe -u %s" % self.path), [1])
+        self.assertEqual(self.pids(r'"C:\Program Files\Py\python.exe" -X utf8 -u "%s"' % self.path), [1])
+
+    def test_the_path_as_the_launchers_write_it_matches(self):
+        dotted = health.PROJECT_DIR / ".." / health.PROJECT_DIR.name / "mcp" / "projector.py"
+        self.assertEqual(self.pids("python -u %s" % dotted), [1])                 # ..\ in the middle
+        self.assertEqual(self.pids(r"python mcp\projector.py"), [1])              # start_session.ps1, from bay-capture
+        self.assertEqual(self.pids("python -u %s" % str(self.path).upper()), [1])  # Windows paths ignore case
+
+    def test_a_copy_in_a_test_folder_is_not_the_projector(self):
+        self.assertEqual(self.pids(r"python -u C:\tmp\uat\mcp\projector.py",
+                                   r"python C:\x\bay-capture\tests\projector.py",
+                                   r"python -u %s" % self.path), [3])
+
+    def test_the_real_file_run_as_a_job_is_not_the_service(self):
+        self.assertEqual(self.pids("python -u %s --replay" % self.path,
+                                   "python %s --once" % self.path), [])
+
+    def test_a_module_or_code_run_is_never_a_service(self):
+        self.assertEqual(self.pids("python -m projector", 'python -c "import projector"', "python -"), [])
+
+    def test_every_service_has_a_path_inside_the_suite(self):
+        for key, path in health.SCRIPT_PATHS.items():
+            self.assertTrue(path.is_absolute(), key)
+            self.assertEqual(path.name, health.BY_KEY[key].script, key)
+        self.assertIs(manager.SCRIPTS, health.SCRIPTS)
+
+
+class Outage(unittest.TestCase):
+    """Every service down is said once, plainly, first. It only warns."""
+
+    def svc(self, key, state, critical=False, expected=True):
+        return {"key": key, "label": key.title(), "state": state, "expected": expected, "critical": critical,
+                "pids": [] if state == "down" else [1], "loss": "lost", "headline": state}
+
+    def test_everything_down_is_one_plain_critical_line_first(self):
+        services = [self.svc("collector_beta", "down", True), self.svc("api", "down"),
+                    self.svc("wire", "down", expected=False)]
+        o = health.outage(services, {"running": True})
+        self.assertTrue(o["all_down"])
+        self.assertIn("Every Ops service is down (2 of 2)", o["text"])
+        self.assertIn("Nothing restarts itself", o["hint"])
+        self.assertIn("rewrites its log", o["hint"])
+        probs = health.problems(services, {"running": True})
+        self.assertEqual((probs[0]["level"], probs[0]["text"]), ("critical", o["text"]))
+        self.assertFalse([p for p in probs if p["service"] in ("collector_beta", "api")])  # not repeated per service
+
+    def test_a_capture_service_down_is_named_with_the_rest_listed(self):
+        services = [self.svc("collector_beta", "down", True), self.svc("api", "idle")]
+        o = health.outage(services, {"running": False})
+        self.assertFalse(o["all_down"])
+        self.assertEqual(o["critical_down"], ["collector_beta"])
+        self.assertIn("1 capture service is down: Collector_Beta", o["text"])
+        probs = health.problems(services, {"running": False})
+        self.assertTrue(probs[0].get("outage"))
+        self.assertIn("collector_beta", [p["service"] for p in probs])
+
+    def test_running_or_only_optional_down_says_nothing(self):
+        self.assertIsNone(health.outage([self.svc("collector_beta", "idle", True), self.svc("api", "down")],
+                                        {"running": True})["text"])
+        self.assertIsNone(health.outage([], {"running": True})["text"])
+
+    def test_the_panel_shows_it_as_a_banner(self):
+        html = (ROOT / "panel.html").read_text(encoding="utf-8")
+        self.assertIn('id="outage"', html)
+        self.assertIn("renderOutage(latest)", html)
+
+
 class VirtualEnvironment(unittest.TestCase):
     """A venv's python.exe runs the real interpreter as a child with the same command line."""
 
