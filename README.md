@@ -38,6 +38,13 @@ output in `bay-capture\logs\services\<key>.log`.
 | **How each is judged** | collectors by stored byte offset vs the log; projector by cursor vs newest row; round files and HUD by stored timestamps; wire by its socket; sibling services by their port and their own `/health`. Never by a quiet period alone. |
 | **Settings** | bay-capture's config (ports, `paths.db`, GSPro's log folder, the launch monitor), read-only, overlaid by this repo's (which services run, profiles, browser windows, checklist, Chrome's path). See `ops_config.py`. |
 
+## Features
+
+The optional parts (TV picture, floor projection, tablet remote, lie slope and wind, club data, CPU log) have a
+switch each in the health panel. A switch starts or stops the service at once while a session is running, and is
+remembered for later sessions. It shows what the feature needs first, and an app that is not on the PC cannot be
+switched on. The choice is kept in `local/switches.json` beside `config.toml` and wins over `[services] enabled`.
+
 ## Configure
 
 `config.example.toml` has the documented defaults, `config.toml` (git-ignored) this machine's

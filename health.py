@@ -179,6 +179,29 @@ REGISTRY = [
 
 BY_KEY = {s.key: s for s in REGISTRY}
 
+# The optional features the panel has switches for: a name, what it gives, and what it needs before it can work.
+FEATURE_TEXT = {
+    "tv": ("TV picture", "GSPro's screen on the dashboard's TV page.",
+           "ffmpeg, and a graphics card that can encode video."),
+    "floor": ("Floor projection", "The golfer, the last shot, wind and aids drawn on the floor.",
+              "A projector over the hitting mat."),
+    "ipad": ("Tablet remote", "Control GSPro from a tablet.",
+             "The tablet remote's Python packages."),
+    "hud": ("Lie slope and wind", "Reads the ball's slope and the wind off GSPro's screen.",
+            "A GSPro screen size it has been measured for."),
+    "wire": ("Club data", "Club speed and path from the launch monitor's link to GSPro.",
+             "Wireshark and Npcap."),
+    "cpu": ("CPU log", "Records what is using the PC's processor, to explain a freeze or stutter.", ""),
+}
+
+
+def features():
+    """Each optional feature with its switch: on in a play session or not, and whether its app is on this PC."""
+    play = sim_config.play_services()
+    return [{"key": k, "label": FEATURE_TEXT[k][0], "gives": FEATURE_TEXT[k][1], "needs": FEATURE_TEXT[k][2],
+             "on": k in play, "installed": k in SCRIPT_PATHS and Path(SCRIPT_PATHS[k]).exists()}
+            for k in sim_config.FEATURES]
+
 # What each service is launched as: a path from the bay-capture folder. manager.py starts exactly these,
 # and a process is a service only if it runs this file (SCRIPT_PATHS), not merely one of the same name.
 SCRIPTS = {
@@ -642,7 +665,7 @@ def snapshot():
             "detail": [], "expected": True,
         }
 
-        # Nothing turned off in config.toml is expected at all.
+        # Nothing turned off (config.toml, or the panel's switch) is expected at all.
         if not sim_config.enabled(svc.key):
             h["expected"] = False
             h["disabled"] = True
@@ -689,7 +712,7 @@ def snapshot():
             if not h.get("disabled"):
                 h["headline"] = "Not running"
             elif sim_config.profile() == sim_config.DEFAULT_PROFILE:
-                h["headline"] = "Turned off in config.toml"
+                h["headline"] = "Turned off"
             else:
                 h["headline"] = "Off in the %s profile" % sim_config.profile()
         services.append(h)
@@ -700,6 +723,7 @@ def snapshot():
         "expected_collector": expected_collector,
         "profile": sim_config.profile(),
         "services": services,
+        "features": features(),
         "outage": outage(services, gspro),
         "problems": problems(services, gspro),
         "startup": startup_checklist(procs, services),
@@ -1090,12 +1114,36 @@ def _course_health(h):
     if not files:
         h["state"] = "idle"
         h["headline"] = "Nothing captured yet"
-        h["detail"] = ["It rescans the Courses folder every minute and stores what it finds."]
+        h["detail"] = ["It rescans the course folder every minute and stores what it finds."]
+        _course_folder(h)
         return
     h["state"] = "flowing"
     h["headline"] = "Watching the course files"
     h["detail"] = ["%d file version%s across %d course%s; the newest was captured %s." % (
         files, "" if files == 1 else "s", courses, "" if courses == 1 else "s", ago(iso_age(newest)))]
+    _course_folder(h)
+
+
+def _course_folder(h):
+    """Which folder the courses are read from, as the course collector last found it (it follows GSPro's log). A
+    folder that is not there means rounds without par, so it is said; the setting merely differing is not a fault."""
+    row = qrow("SELECT folder, source, found, named, configured FROM course_folder")
+    if not row:
+        return              # a bay-capture from before it kept this
+    folder, source, found, named, configured = tuple(row)
+    if source == "log":
+        h["detail"].append("Reading %s, the folder GSPro's log names." % folder)
+        if _norm(folder) != _norm(configured):
+            h["detail"].append("The setting says %s; GSPro's log is followed." % configured)
+    elif named:
+        h["detail"].append("GSPro's log names %s." % named)
+        h["notice"] = ("warn", "GSPro's course folder cannot be reached: %s." % named,
+                       "New rounds may have no par. Check that its drive is connected. It is looked for again every minute.")
+    elif not found:
+        h["notice"] = ("info", "GSPro's course folder is not known yet.",
+                       "Load any course in GSPro once, and it is found from GSPro's log.")
+    else:
+        h["detail"].append("Reading %s, from the settings, until GSPro loads a course." % folder)
 
 
 def _streamer_health(h):
@@ -1225,10 +1273,15 @@ def problems(services, gspro):
         out.append({"level": "critical", "service": None, "outage": True, "text": o["text"], "hint": o["hint"]})
     for h in services:
         if h.get("left_off"):
-            out.append({"level": "warn", "service": h["key"],
+            # Switched off in the panel is a choice somebody made: noted, not a fault.
+            chosen = sim_config.switches().get(h["key"]) is False
+            out.append({"level": "info" if chosen else "warn", "service": h["key"],
                         "text": "%s is turned off, but this database has data from it." % h["label"],
-                        "hint": "Nothing is being captured by it. To run it, add \"%s\" to [services] enabled "
-                                "in bay-ops's config.toml." % h["key"]})
+                        "hint": "Nothing is being captured by it. Turn on \"%s\" under Features in the health "
+                                "panel to run it." % FEATURE_TEXT[h["key"]][0]})
+        if h.get("notice") and h["pids"]:
+            level, text, hint = h["notice"]
+            out.append({"level": level, "service": h["key"], "text": text, "hint": hint})
     for h in services:
         if h["state"] == "down" and h["expected"]:
             if o["all_down"]:

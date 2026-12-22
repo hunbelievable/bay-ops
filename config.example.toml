@@ -21,9 +21,10 @@ chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 # the "play" profile, used unless another one is picked (below).
 #
 # The default is the basic set: rounds, shots and scores from GSPro's own files,
-# and the scoreboard. It needs no extra hardware or software. Add the others one
-# at a time, after setting each up (SETUP.md in bay-capture), by
-# writing the whole list in config.toml (a list replaces this one):
+# and the scoreboard. It needs no extra hardware or software. Turn the others on one
+# at a time in the health panel (Features), after setting each up (SETUP.md in
+# bay-capture). The panel keeps its switches in local/switches.json beside config.toml,
+# and they win over this list. A list in config.toml replaces this one whole:
 #   wire   -- club speed/path off the launch-monitor link (needs Npcap + Wireshark)
 #   hud    -- screen-captures the lie slope and wind into the database ([hud])
 #   tv     -- bay-tv: GSPro's screen as a live picture (needs ffmpeg and a GPU encoder)

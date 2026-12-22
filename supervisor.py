@@ -122,6 +122,11 @@ class Handler(webguard.Guard, BaseHTTPRequestHandler):
                 self._json({"ok": True, "detail": "stopped"})
             elif path == "/api/service/restart":
                 self._json({"ok": True, "detail": "restarted as PID %d" % manager.restart(key)})
+            elif path == "/api/service/switch":
+                if not isinstance(body.get("on"), bool):
+                    self._json({"ok": False, "detail": "Say on: true or false."}, 400)
+                    return
+                self._json({"ok": True, "detail": manager.switch(key, body["on"])})
             elif path == "/api/session/start":
                 self._json({"ok": True, "results": manager.start_session()})
             elif path == "/api/session/stop":

@@ -25,6 +25,7 @@ Standard library only (tomllib, Python 3.11+).
     python ops_config.py --profile [NAME]      # the session profile in use, or pick one
     python ops_config.py --profile-setting open_windows
 """
+import json
 import os
 import tomllib
 from pathlib import Path
@@ -123,7 +124,7 @@ def tool(dotted):
 
 
 # --- session profiles --------------------------------------------------------
-# "play" is [services] enabled; others are [services.profiles.NAME]. The one in
+# "play" is [services] enabled with the panel's switches applied; others are [services.profiles.NAME]. The one in
 # use is a file under local/, read on every call, so the panel (a long-running
 # process) follows a profile picked later by start_managed.bat.
 PROFILE_FILE = ROOT / "local" / "session_profile.txt"
@@ -131,10 +132,47 @@ DEFAULT_PROFILE = "play"
 CAPTURE_SERVICES = ("collector", "collector_beta", "round_files", "course", "wire", "hud", "streamer")
 
 
+# The optional services, switched on and off in the health panel. The rest are what a session is: they
+# have no switch. A switch is kept beside the config in use, so an update of this repo leaves it alone.
+FEATURES = ("tv", "floor", "ipad", "hud", "wire", "cpu")
+SWITCH_FILE = LOCAL.parent / "local" / "switches.json"
+
+
+def switches():
+    """{service: on} for each feature switched in the panel. Read on every call, like the profile."""
+    try:
+        data = json.loads(SWITCH_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if k in FEATURES and isinstance(v, bool)} if isinstance(data, dict) else {}
+
+
+def set_switch(key, on):
+    """Switch a feature on or off for the play profile. Only a difference from [services] enabled is kept, so
+    a later change to the config still counts for everything else."""
+    if key not in FEATURES:
+        raise ValueError("%r is not an optional feature. Features: %s" % (key, ", ".join(FEATURES)))
+    now = switches()
+    now.pop(key, None)
+    if bool(on) != (key in get("services.enabled")):
+        now[key] = bool(on)
+    SWITCH_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = SWITCH_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(now, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, SWITCH_FILE)
+
+
+def play_services():
+    """What a play session runs: [services] enabled, then the panel's switches."""
+    listed, switched = list(get("services.enabled")), switches()
+    return ([k for k in listed if switched.get(k, True)]
+            + [k for k in FEATURES if switched.get(k) and k not in listed])
+
+
 def profiles():
-    """{name: settings}. `play` is [services] enabled. Every other profile runs the capture
+    """{name: settings}. `play` is play_services(). Every other profile runs the capture
     services play runs, whatever it lists, and none that play does not."""
-    play = list(get("services.enabled"))
+    play = play_services()
     capture = [k for k in play if k in CAPTURE_SERVICES]
     out = {DEFAULT_PROFILE: {"enabled": play}}
     for name, settings in get("services.profiles", {}).items():
@@ -175,7 +213,6 @@ def enabled(service_key):
 
 
 if __name__ == "__main__":
-    import json
     import sys
     if len(sys.argv) in (2, 3) and sys.argv[1] == "--profile":
         if len(sys.argv) == 3:

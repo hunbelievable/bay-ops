@@ -33,6 +33,7 @@ import json
 import subprocess
 import os
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -266,6 +267,39 @@ def restart(key):
     return start(key)
 
 
+_switching = threading.Lock()       # two clicks must not start one service twice
+
+
+def switch(key, on):
+    """Turn an optional feature on or off. The choice is kept for every later session; when a session is
+    running the service starts or stops now. Returns what happened, in words."""
+    cfg = health.sim_config
+    if key not in cfg.FEATURES or key not in SCRIPTS:
+        raise ActionError("There is no switch for %s." % key)
+    label = health.FEATURE_TEXT[key][0]
+    if on and not (PROJECT_DIR / SCRIPTS[key]).exists():
+        raise ActionError("%s is not installed on this PC." % label)
+    with _switching:
+        cfg.set_switch(key, on)
+        procs = health.scan_processes()
+        running = bool(running_pids(key, procs))
+        if not on:
+            if running:
+                stop(key, procs)
+            return "%s is off%s." % (label, " and stopped" if running else "")
+        if running:
+            return "%s is on." % label
+        if not cfg.enabled(key):
+            return "%s is on, but the %s profile leaves it out." % (label, cfg.profile())
+        if not any(running_pids(k, procs) for k in expected_keys() if k != key):
+            return "%s is on. It starts with the session." % label
+        try:
+            start(key, procs)
+        except ActionError as e:
+            raise ActionError("%s is switched on, but it did not start: %s" % (label, e)) from None
+        return "%s is on and running." % label
+
+
 def plan():
     """What a session start would run, without running anything: for each expected service its
     key, the script it would start, the folder it would start it from, and whether the script
@@ -281,8 +315,7 @@ def plan():
 
 
 def expected_keys():
-    """Everything that should run, less anything turned off in config.toml
-    ([services] enabled). Both log collectors run: each tails its own build's
+    """Everything that should run: [services] enabled and the panel's switches. Both log collectors run: each tails its own build's
     log, and which build is in play cannot be known before GSPro starts."""
     return [k for k in START_ORDER if health.sim_config.enabled(k)]
 

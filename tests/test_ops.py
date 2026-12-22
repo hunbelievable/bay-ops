@@ -318,7 +318,104 @@ class LeftOff(unittest.TestCase):
              "critical": False, "loss": ""}
         found = [p for p in health.problems([h], {"running": True}) if p["service"] == "wire"]
         self.assertEqual([p["level"] for p in found], ["warn"])
-        self.assertIn('"wire"', found[0]["hint"])
+        self.assertIn("Club data", found[0]["hint"])
+        with mock.patch.object(ops_config, "switches", lambda: {"wire": False}):       # switched off on purpose
+            self.assertEqual([p["level"] for p in health.problems([h], {"running": True})], ["info"])
+
+
+class CourseFolder(unittest.TestCase):
+    def look(self, *row):
+        h = {"key": "course", "label": "Course file collector", "state": "flowing", "expected": True, "pids": [1],
+             "critical": False, "loss": "", "detail": []}
+        with mock.patch.object(health, "qrow", lambda sql, params=(): row or None):
+            health._course_folder(h)
+        return h["detail"], [p["level"] for p in health.problems([h], {"running": True})]
+
+    def test_the_folder_in_gspros_log_is_followed_without_a_fuss(self):
+        self.assertEqual(self.look("D:\\Golf", "log", 1, "D:\\Golf", "D:\\Golf"),
+                         (["Reading D:\\Golf, the folder GSPro's log names."], []))
+        detail, levels = self.look("D:\\Golf", "log", 1, "D:\\Golf", "C:\\Courses")
+        self.assertIn("The setting says C:\\Courses", detail[1])
+        self.assertEqual(levels, [])
+
+    def test_a_folder_gspro_uses_that_cannot_be_reached_is_a_warning(self):
+        self.assertEqual(self.look("C:\\Courses", "config", 1, "E:\\Golf", "C:\\Courses")[1], ["warn"])
+
+    def test_not_known_yet_is_a_note_and_an_older_capture_says_nothing(self):
+        self.assertEqual(self.look("C:\\Courses", "config", 0, None, "C:\\Courses")[1], ["info"])
+        self.assertEqual(self.look(), ([], []))
+
+
+class Switches(unittest.TestCase):
+    """The panel's on/off switches for the optional services."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name in ("SWITCH_FILE", "PROFILE_FILE"):
+            p = mock.patch.object(ops_config, name, Path(folder.name) / "local" / name)
+            p.start()
+            self.addCleanup(p.stop)
+        self.running, self.log = {"projector"}, []
+        for name, fn in (("running_pids", lambda k, procs=None: [7] if k in self.running else []),
+                         ("start", lambda k, procs=None: self.log.append("start " + k)),
+                         ("stop", lambda k, procs=None: self.log.append("stop " + k))):
+            p = mock.patch.object(manager, name, fn)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(health, "scan_processes", lambda: [])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_on_starts_it_now_and_is_remembered(self):
+        self.assertIn("running", manager.switch("cpu", True))
+        self.assertEqual(self.log, ["start cpu"])
+        self.assertTrue(ops_config.enabled("cpu"))
+        self.assertIn("cpu", manager.expected_keys())
+
+    def test_on_without_a_session_waits_for_it(self):
+        self.running.clear()
+        self.assertIn("starts with the session", manager.switch("cpu", True))
+        self.assertEqual(self.log, [])
+        self.assertTrue(ops_config.enabled("cpu"))
+
+    def test_off_stops_it_and_goes_back_to_the_config(self):
+        manager.switch("cpu", True)
+        self.running.add("cpu")
+        manager.switch("cpu", False)
+        self.assertEqual(self.log, ["start cpu", "stop cpu"])
+        self.assertFalse(ops_config.enabled("cpu"))
+        self.assertEqual(ops_config.switches(), {})             # same as the config again: nothing kept
+
+    def test_off_wins_over_the_config_list(self):
+        listed = [*ops_config.get("services.enabled"), "tv"]
+        with mock.patch.dict(ops_config.CFG["services"], {"enabled": listed}):
+            self.assertTrue(ops_config.enabled("tv"))
+            manager.switch("tv", False)
+            self.assertFalse(ops_config.enabled("tv"))
+
+    def test_what_a_session_is_has_no_switch(self):
+        for key in ("collector_beta", "projector", "scoreboard", "nonsense", None):
+            with self.assertRaises(manager.ActionError):
+                manager.switch(key, False)
+        self.assertTrue(ops_config.enabled("projector"))
+
+    def test_an_app_that_is_not_there_cannot_be_switched_on(self):
+        with mock.patch.dict(manager.SCRIPTS, {"tv": "../nowhere/tv_server.py"}):
+            with self.assertRaises(manager.ActionError):
+                manager.switch("tv", True)
+        self.assertFalse(ops_config.enabled("tv"))
+
+    def test_a_damaged_file_leaves_the_config_standing(self):
+        ops_config.SWITCH_FILE.parent.mkdir(parents=True)
+        for text in ("{", "[]", '{"projector": false, "tv": "yes"}'):
+            ops_config.SWITCH_FILE.write_text(text, encoding="utf-8")
+            self.assertEqual(ops_config.switches(), {}, text)
+
+    def test_every_feature_is_described_for_the_panel(self):
+        self.assertEqual([f["key"] for f in health.features()], list(ops_config.FEATURES))
+        self.assertEqual(set(health.FEATURE_TEXT), set(ops_config.FEATURES))
+        self.assertTrue(set(ops_config.FEATURES) <= set(health.BY_KEY))
 
 
 class NewHealthChecks(unittest.TestCase):
