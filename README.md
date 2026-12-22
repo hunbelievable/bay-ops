@@ -15,14 +15,17 @@ Split out of bay-capture (`ops/`, `cpu_logger.py`, `dashboard/open_windows.py`) 
 ```
 start_managed.bat              # the play profile: the panel, then every enabled service, then the windows
 start_managed.bat recording    # another profile from [services.profiles]
-python manager.py --plan       # what a start would run, nothing started (exit 1 if a script is missing)
+python manager.py --plan       # what a start would run, nothing started (exit 1 if a script is missing,
+                               # or the apps' settings disagree)
+python suite_check.py          # do the apps agree: every port, and every copied file
 python supervisor.py --detach  # just the panel, on http://<this PC>:7481/
 python cpu_logger.py --report <csv> --from 13:30 --to 15:45
 python ops_config.py           # what settings are in effect
 python -m unittest discover -s tests -t .
 ```
 
-The desktop shortcut still calls `bay-capture\ops\start_managed.bat`, a shim that forwards here.
+`bay-capture\ops\start_managed.bat` forwards here. Setup makes no desktop shortcut: for one, right-click
+`start_managed.bat` and send it to the desktop.
 Nothing leaves a window you can close by accident: the panel and every service are detached, with
 output in `bay-capture\logs\services\<key>.log`.
 
@@ -34,6 +37,13 @@ output in `bay-capture\logs\services\<key>.log`.
 | **What each is for** | `health.py` `REGISTRY`: role, what is lost while it is down, what a restart costs |
 | **How each is judged** | collectors by stored byte offset vs the log; projector by cursor vs newest row; round files and HUD by stored timestamps; wire by its socket; sibling services by their port and their own `/health`. Never by a quiet period alone. |
 | **Settings** | bay-capture's config (ports, `paths.db`, GSPro's log folder, the launch monitor), read-only, overlaid by this repo's (which services run, profiles, browser windows, checklist, Chrome's path). See `ops_config.py`. |
+
+## Features
+
+The optional parts (TV picture, floor projection, tablet remote, lie slope and wind, club data, CPU log) have a
+switch each in the health panel. A switch starts or stops the service at once while a session is running, and is
+remembered for later sessions. It shows what the feature needs first, and an app that is not on the PC cannot be
+switched on. The choice is kept in `local/switches.json` beside `config.toml` and wins over `[services] enabled`.
 
 ## Configure
 

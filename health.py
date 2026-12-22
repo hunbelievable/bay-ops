@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wt
+import os
+import re
 import socket
 import sqlite3
 import sys
@@ -85,7 +87,7 @@ STREAMER_PORT = sim_config.get("ports.streamer", 8095)
 class Service:
     key: str
     label: str
-    script: str          # basename matched against each python process's command line
+    script: str          # the script's file name; what is matched is its configured path (SCRIPT_PATHS)
     role: str            # what it does, in one sentence a stranger can act on
     loss: str            # what is lost for good while it is down
     critical: bool       # down == unrecoverable data loss
@@ -93,13 +95,13 @@ class Service:
 
 
 REGISTRY = [
-    Service("collector", "Log collector (release)", "collector.py",
-            "Copies every line GSPro writes to output_log.txt into the database.",
+    Service("collector", "Log collector (before GSPro 4)", "collector.py",
+            "Copies every line a GSPro older than version 4 writes to output_log.txt into the database. With GSPro 4 it only stands by.",
             "Nothing is lost while GSPro keeps running -- it re-reads the log from its stored position when it starts again. But if GSPro is relaunched while it is down, the log is overwritten and everything not yet captured is gone for good.",
             True,
             "Safe. It resumes from its stored byte offset, so nothing already in the log is missed."),
-    Service("collector_beta", "Log collector (beta)", "collector_beta.py",
-            "Copies every line GSPro's Public Beta writes to Player.log into the database.",
+    Service("collector_beta", "Log collector (GSPro 4)", "collector_beta.py",
+            "Copies every line GSPro 4 writes to Player.log into the database.",
             "Nothing is lost while GSPro keeps running -- it resumes from its stored position. If GSPro is relaunched while it is down, the log is overwritten and everything not yet captured is gone.",
             True,
             "Safe. It resumes from its stored byte offset, so nothing already in the log is missed."),
@@ -177,6 +179,54 @@ REGISTRY = [
 
 BY_KEY = {s.key: s for s in REGISTRY}
 
+# The optional features the panel has switches for: a name, what it gives, and what it needs before it can work.
+FEATURE_TEXT = {
+    "tv": ("TV picture", "GSPro's screen on the dashboard's TV page.",
+           "ffmpeg, and a graphics card that can encode video."),
+    "floor": ("Floor projection", "The golfer, the last shot, wind and aids drawn on the floor.",
+              "A projector over the hitting mat."),
+    "ipad": ("Tablet remote", "Control GSPro from a tablet.",
+             "The tablet remote's Python packages."),
+    "hud": ("Lie slope and wind", "Reads the ball's slope and the wind off GSPro's screen.",
+            "A GSPro screen size it has been measured for."),
+    "wire": ("Club data", "Club speed and path from the launch monitor's link to GSPro.",
+             "Wireshark and Npcap."),
+    "cpu": ("CPU log", "Records what is using the PC's processor, to explain a freeze or stutter.", ""),
+}
+
+
+def features():
+    """Each optional feature with its switch: on in a play session or not, and whether its app is on this PC."""
+    play = sim_config.play_services()
+    return [{"key": k, "label": FEATURE_TEXT[k][0], "gives": FEATURE_TEXT[k][1], "needs": FEATURE_TEXT[k][2],
+             "on": k in play, "installed": k in SCRIPT_PATHS and Path(SCRIPT_PATHS[k]).exists()}
+            for k in sim_config.FEATURES]
+
+# What each service is launched as: a path from the bay-capture folder. manager.py starts exactly these,
+# and a process is a service only if it runs this file (SCRIPT_PATHS), not merely one of the same name.
+SCRIPTS = {
+    "collector":      "mcp/collector.py",
+    "collector_beta": "mcp/collector_beta.py",
+    "round_files":    "mcp/round_file_collector.py",
+    "course":         "mcp/course_collector.py",
+    "streamer":       "mcp/streamer_collector.py",
+    "projector":      "mcp/projector.py",
+    "wire":           "mcp/wire_collector.py",
+    "hud":            "mcp/hud_collector.py",
+    "api":            "dashboard/api.py",
+}
+
+# The CPU logger is this repo's own script; the others are bay-capture's (paths from its folder).
+SCRIPTS["cpu"] = os.path.relpath(Path(__file__).resolve().parent / "cpu_logger.py", PROJECT_DIR)
+
+# Services that live in their own repo ([services.external.KEY] script = "../Repo/x.py"):
+# started like any other, but from the script's own folder, so its config and imports
+# resolve there.
+EXTERNAL = {k: v["script"] for k, v in sim_config.get("services.external", {}).items()}
+SCRIPTS.update(EXTERNAL)
+
+SCRIPT_PATHS = {k: (PROJECT_DIR / v).resolve() for k, v in SCRIPTS.items()}
+
 
 # --------------------------------------------------------------------------
 # process discovery
@@ -204,13 +254,55 @@ def scan_processes():
     return out
 
 
-def _runs_script(cmd, basename):
-    """True if this command line runs that script -- not one whose name merely contains it."""
-    b = basename.lower()
-    for tok in cmd.lower().replace("/", "\\").split():
-        tok = tok.strip('"')
-        if tok == b or tok.endswith("\\" + b):
+_TOKEN = re.compile(r'"([^"]*)"|(\S+)')
+_OPTS_WITH_VALUE = ("-X", "-W")     # python options whose value is the next token
+
+
+def _script_and_args(cmd):
+    """(script, [its arguments]) for a python command line, or (None, []) when it runs no script
+    file (-m module, -c code, the REPL)."""
+    tokens = [a if a else b for a, b in _TOKEN.findall(cmd)]
+    i = 1                                                   # tokens[0] is the interpreter
+    while i < len(tokens) and tokens[i].startswith("-"):
+        if tokens[i] in ("-m", "-c", "-"):
+            return None, []
+        i += 2 if tokens[i] in _OPTS_WITH_VALUE else 1
+    if i >= len(tokens):
+        return None, []
+    return tokens[i], tokens[i + 1:]
+
+
+def _norm(path):
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def _runs_script(cmd, script):
+    """True if this command line runs the service's own script the way Ops starts it.
+
+    `script` is the service's configured path. A copy of the file elsewhere (a test folder, a
+    worktree) is not the service, and nor is the real file run with arguments (projector.py
+    --replay, --once): a service is started bare, so arguments mean a one-off job. A relative script
+    path is read from the folders services start in (bay-capture's, or the script's own). A bare file
+    name (no folder) matches that file anywhere, still without arguments.
+    """
+    found, args = _script_and_args(cmd.replace("/", "\\"))
+    if found is None or args:
+        return False
+    target = Path(script)
+    if os.path.basename(found).lower() != target.name.lower():
+        return False                                        # the cheap test first: most never get here
+    if not target.parent.parts:
+        return True
+    seen = Path(found)
+    cands = [seen] if seen.is_absolute() else [PROJECT_DIR / seen, target.parent / seen]
+    for cand in cands:
+        if _norm(cand) == _norm(target):
             return True
+        try:
+            if os.path.samefile(cand, target):              # short 8.3 names, links
+                return True
+        except OSError:
+            pass
     return False
 
 
@@ -247,11 +339,12 @@ def parent_pids():
     return out
 
 
-def pids_for(procs, basename):
-    """The PIDs running a script, one per running copy. A virtual environment's python.exe
+def pids_for(procs, script):
+    """The PIDs running a service's script (its path, see _runs_script), one per running copy. A
+    virtual environment's python.exe
     starts the real interpreter as its child with the same command line: that pair is one
     copy, listed by the parent (stopping it takes the child too)."""
-    pids = [pid for pid, _name, cmd in procs if cmd and _runs_script(cmd, basename)]
+    pids = [pid for pid, _name, cmd in procs if cmd and _runs_script(cmd, script)]
     if len(pids) < 2:
         return pids
     parents = parent_pids()
@@ -535,7 +628,7 @@ def snapshot():
     gspro = {
         "running": gspro_up,
         "live": gspro_live,
-        "build": "Public Beta" if expected_collector == "collector_beta" else "Release",
+        "build": "GSPro 4" if expected_collector == "collector_beta" else "pre-4 GSPro",
         "log_name": log.name if log else None,
         "log_age_s": log_age,
         "log_written": ago(log_age),
@@ -564,7 +657,7 @@ def snapshot():
 
     services = []
     for svc in REGISTRY:
-        pids = pids_for(procs, svc.script)
+        pids = pids_for(procs, SCRIPT_PATHS.get(svc.key, svc.script))
         h = {
             "key": svc.key, "label": svc.label, "role": svc.role, "loss": svc.loss,
             "critical": svc.critical, "restart_cost": svc.restart_cost,
@@ -572,7 +665,7 @@ def snapshot():
             "detail": [], "expected": True,
         }
 
-        # Nothing turned off in config.toml is expected at all.
+        # Nothing turned off (config.toml, or the panel's switch) is expected at all.
         if not sim_config.enabled(svc.key):
             h["expected"] = False
             h["disabled"] = True
@@ -619,7 +712,7 @@ def snapshot():
             if not h.get("disabled"):
                 h["headline"] = "Not running"
             elif sim_config.profile() == sim_config.DEFAULT_PROFILE:
-                h["headline"] = "Turned off in config.toml"
+                h["headline"] = "Turned off"
             else:
                 h["headline"] = "Off in the %s profile" % sim_config.profile()
         services.append(h)
@@ -630,6 +723,8 @@ def snapshot():
         "expected_collector": expected_collector,
         "profile": sim_config.profile(),
         "services": services,
+        "features": features(),
+        "outage": outage(services, gspro),
         "problems": problems(services, gspro),
         "startup": startup_checklist(procs, services),
     }
@@ -773,7 +868,7 @@ def _collector_health(h, c, gspro_live, build):
         # The other build's log: nothing to capture until GSPro switches to it,
         # and when it does the collector starts that log from byte 0.
         h["state"] = "idle"
-        h["headline"] = "Standing by -- GSPro is on the %s build" % build
+        h["headline"] = "Standing by -- the build in play is %s" % build
         h["detail"] = ["Captures %s as soon as GSPro writes to it." % log.name]
         return
     behind = (log_size - offset) if (log_size is not None and offset is not None) else None
@@ -1019,12 +1114,36 @@ def _course_health(h):
     if not files:
         h["state"] = "idle"
         h["headline"] = "Nothing captured yet"
-        h["detail"] = ["It rescans the Courses folder every minute and stores what it finds."]
+        h["detail"] = ["It rescans the course folder every minute and stores what it finds."]
+        _course_folder(h)
         return
     h["state"] = "flowing"
     h["headline"] = "Watching the course files"
     h["detail"] = ["%d file version%s across %d course%s; the newest was captured %s." % (
         files, "" if files == 1 else "s", courses, "" if courses == 1 else "s", ago(iso_age(newest)))]
+    _course_folder(h)
+
+
+def _course_folder(h):
+    """Which folder the courses are read from, as the course collector last found it (it follows GSPro's log). A
+    folder that is not there means rounds without par, so it is said; the setting merely differing is not a fault."""
+    row = qrow("SELECT folder, source, found, named, configured FROM course_folder")
+    if not row:
+        return              # a bay-capture from before it kept this
+    folder, source, found, named, configured = tuple(row)
+    if source == "log":
+        h["detail"].append("Reading %s, the folder GSPro's log names." % folder)
+        if _norm(folder) != _norm(configured):
+            h["detail"].append("The setting says %s; GSPro's log is followed." % configured)
+    elif named:
+        h["detail"].append("GSPro's log names %s." % named)
+        h["notice"] = ("warn", "GSPro's course folder cannot be reached: %s." % named,
+                       "New rounds may have no par. Check that its drive is connected. It is looked for again every minute.")
+    elif not found:
+        h["notice"] = ("info", "GSPro's course folder is not known yet.",
+                       "Load any course in GSPro once, and it is found from GSPro's log.")
+    else:
+        h["detail"].append("Reading %s, from the settings, until GSPro loads a course." % folder)
 
 
 def _streamer_health(h):
@@ -1125,16 +1244,48 @@ def _captured_before(key):
     return bool(table) and q1("SELECT 1 FROM %s LIMIT 1" % table) is not None
 
 
+def outage(services, gspro):
+    """Whether the services themselves are down, said plainly: with everything down, a list of faults hides the one thing that matters. Nothing restarts
+    itself, by decision, so this only warns. `text` is None while every expected service runs and no capture service is down."""
+    expected = [h for h in services if h["expected"] and not h.get("remote")]   # what Start session can bring back
+    down = [h for h in expected if h["state"] == "down"]
+    critical = [h for h in down if h["critical"]]
+    all_down = bool(expected) and len(down) == len(expected)
+    text = hint = None
+    if all_down:
+        text = "Every Ops service is down (%d of %d): nothing is being captured." % (len(down), len(expected))
+    elif critical:
+        text = "%d capture service%s down: %s." % (len(critical), " is" if len(critical) == 1 else "s are",
+                                                   ", ".join(h["label"] for h in critical))
+    if text:
+        hint = ("Nothing restarts itself. Press Start session on the Ops page (or run start_managed.bat)"
+                + (" before the next shot: GSPro is running and rewrites its log on every launch."
+                   if gspro.get("running") else ", then start GSPro."))
+    return {"expected": len(expected), "down": [h["key"] for h in down],
+            "critical_down": [h["key"] for h in critical], "all_down": all_down, "text": text, "hint": hint}
+
+
 def problems(services, gspro):
     out = []
+    o = outage(services, gspro)
+    if o["text"]:
+        # One plain line first. With everything down the per-service lines below would only repeat it.
+        out.append({"level": "critical", "service": None, "outage": True, "text": o["text"], "hint": o["hint"]})
     for h in services:
         if h.get("left_off"):
-            out.append({"level": "warn", "service": h["key"],
+            # Switched off in the panel is a choice somebody made: noted, not a fault.
+            chosen = sim_config.switches().get(h["key"]) is False
+            out.append({"level": "info" if chosen else "warn", "service": h["key"],
                         "text": "%s is turned off, but this database has data from it." % h["label"],
-                        "hint": "Nothing is being captured by it. To run it, add \"%s\" to [services] enabled "
-                                "in bay-ops's config.toml." % h["key"]})
+                        "hint": "Nothing is being captured by it. Turn on \"%s\" under Features in the health "
+                                "panel to run it." % FEATURE_TEXT[h["key"]][0]})
+        if h.get("notice") and h["pids"]:
+            level, text, hint = h["notice"]
+            out.append({"level": level, "service": h["key"], "text": text, "hint": hint})
     for h in services:
         if h["state"] == "down" and h["expected"]:
+            if o["all_down"]:
+                continue
             out.append({"level": "critical" if h["critical"] else "warn", "service": h["key"],
                         "text": "%s is not running." % h["label"], "hint": h["loss"]})
         elif h["state"] == "stalled":

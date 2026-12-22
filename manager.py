@@ -33,6 +33,7 @@ import json
 import subprocess
 import os
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,26 +54,10 @@ TAIL_BYTES = 64 * 1024  # how much of a log file the panel may read back
 # what each service is launched as
 # --------------------------------------------------------------------------
 
-SCRIPTS = {
-    "collector":      "mcp/collector.py",
-    "collector_beta": "mcp/collector_beta.py",
-    "round_files":    "mcp/round_file_collector.py",
-    "course":         "mcp/course_collector.py",
-    "streamer":       "mcp/streamer_collector.py",
-    "projector":      "mcp/projector.py",
-    "wire":           "mcp/wire_collector.py",
-    "hud":            "mcp/hud_collector.py",
-    "api":            "dashboard/api.py",
-}
-
-# The CPU logger is this repo's own script; the others are bay-capture's (paths from its folder).
-SCRIPTS["cpu"] = os.path.relpath(Path(__file__).resolve().parent / "cpu_logger.py", PROJECT_DIR)
-
-# Services that live in their own repo ([services.external.KEY] script = "../Repo/x.py"):
-# started like any other, but from the script's own folder, so its config and imports
-# resolve there.
-EXTERNAL = {k: v["script"] for k, v in health.sim_config.get("services.external", {}).items()}
-SCRIPTS.update(EXTERNAL)
+# The script each service is launched as lives in health (SCRIPTS, EXTERNAL), which matches the
+# running processes against the same paths: a service is its configured script, not any file of that name.
+SCRIPTS = health.SCRIPTS
+EXTERNAL = health.EXTERNAL
 
 # Start order: capture first, so that if anything goes wrong while the rest is
 # still coming up, the lossless layer is already running.
@@ -127,8 +112,8 @@ def adopt(procs=None):
     procs = procs if procs is not None else health.scan_processes()
     state = read_state()
     out = {}
-    for key, script in SCRIPTS.items():
-        pids = health.pids_for(procs, Path(script).name)
+    for key in SCRIPTS:
+        pids = health.pids_for(procs, health.SCRIPT_PATHS[key])
         if not pids:
             continue
         prev = state.get(key) or {}
@@ -195,7 +180,7 @@ class ActionError(Exception):
 
 def running_pids(key, procs=None):
     procs = procs if procs is not None else health.scan_processes()
-    return health.pids_for(procs, Path(SCRIPTS[key]).name)
+    return health.pids_for(procs, health.SCRIPT_PATHS[key])
 
 
 def start(key, procs=None):
@@ -282,6 +267,39 @@ def restart(key):
     return start(key)
 
 
+_switching = threading.Lock()       # two clicks must not start one service twice
+
+
+def switch(key, on):
+    """Turn an optional feature on or off. The choice is kept for every later session; when a session is
+    running the service starts or stops now. Returns what happened, in words."""
+    cfg = health.sim_config
+    if key not in cfg.FEATURES or key not in SCRIPTS:
+        raise ActionError("There is no switch for %s." % key)
+    label = health.FEATURE_TEXT[key][0]
+    if on and not (PROJECT_DIR / SCRIPTS[key]).exists():
+        raise ActionError("%s is not installed on this PC." % label)
+    with _switching:
+        cfg.set_switch(key, on)
+        procs = health.scan_processes()
+        running = bool(running_pids(key, procs))
+        if not on:
+            if running:
+                stop(key, procs)
+            return "%s is off%s." % (label, " and stopped" if running else "")
+        if running:
+            return "%s is on." % label
+        if not cfg.enabled(key):
+            return "%s is on, but the %s profile leaves it out." % (label, cfg.profile())
+        if not any(running_pids(k, procs) for k in expected_keys() if k != key):
+            return "%s is on. It starts with the session." % label
+        try:
+            start(key, procs)
+        except ActionError as e:
+            raise ActionError("%s is switched on, but it did not start: %s" % (label, e)) from None
+        return "%s is on and running." % label
+
+
 def plan():
     """What a session start would run, without running anything: for each expected service its
     key, the script it would start, the folder it would start it from, and whether the script
@@ -297,8 +315,7 @@ def plan():
 
 
 def expected_keys():
-    """Everything that should run, less anything turned off in config.toml
-    ([services] enabled). Both log collectors run: each tails its own build's
+    """Everything that should run: [services] enabled and the panel's switches. Both log collectors run: each tails its own build's
     log, and which build is in play cannot be known before GSPro starts."""
     return [k for k in START_ORDER if health.sim_config.enabled(k)]
 
@@ -344,7 +361,8 @@ def stop_session():
 
 if __name__ == "__main__":
     # python manager.py --plan : what a session start would run, nothing started. Exit 1 if any
-    # script is missing: run it after touching the config or moving a repo.
+    # script is missing, or the siblings' ports or copied files disagree (suite_check.py): run it
+    # after touching the config or moving a repo.
     if sys.argv[1:] == ["--plan"]:
         base = PROJECT_DIR.parent
         bad = 0
@@ -353,5 +371,9 @@ if __name__ == "__main__":
             bad += not ok
             where = p["script"][len(str(base)) + 1:] if p["script"].startswith(str(base)) else p["script"]
             print("%s %-15s %s" % ("ok     " if ok else "MISSING", p["key"], where))
+        # The siblings' ports and copied files must agree too (suite_check.py; reads configs only).
+        import suite_check
+        print()
+        bad += suite_check.main(["--root", str(base)])
         raise SystemExit(1 if bad else 0)
     raise SystemExit("usage: python manager.py --plan")

@@ -52,6 +52,14 @@ button.danger  { border-color: var(--bad-dim); color: var(--bad); }
 .verdict.warn { border-color: var(--warn-dim); }   .verdict.warn .dot { background: var(--warn); }
 .verdict.bad  { border-color: var(--bad-dim); }    .verdict.bad .dot  { background: var(--bad); }
 
+/* Outage banner: the services themselves are down. Nothing restarts itself, so this has to be loud. */
+.outage {
+  margin: 14px 0 0; padding: 14px 16px; border-radius: var(--radius);
+  background: var(--bad-dim); border: 2px solid var(--bad); color: var(--text);
+}
+.outage .what { font-size: 19px; font-weight: 700; color: var(--bad); }
+.outage .hint { font-size: 14px; margin-top: 4px; }
+
 h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
      color: var(--text3); margin: 26px 0 10px; font-weight: 600; }
 
@@ -133,6 +141,26 @@ h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em;
 }
 .dialog .buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
 
+/* Features: the optional services, each with its switch. */
+.feature {
+  display: flex; align-items: center; gap: 14px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 10px 14px; margin-bottom: 8px;
+}
+.feature .body { flex: 1; min-width: 0; }
+.feature .name { font-size: 14px; font-weight: 600; }
+.feature .gives { font-size: 13px; color: var(--text2); margin-top: 2px; }
+.feature .needs { font-size: 12px; color: var(--text3); margin-top: 2px; }
+.switch {
+  flex: none; width: 48px; height: 28px; padding: 0; border-radius: 14px; position: relative;
+  background: var(--surface2); border: 1px solid var(--border2);
+}
+.switch::after {
+  content: ''; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--text2);
+}
+.switch[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
+.switch[aria-checked="true"]::after { left: 23px; background: #fff; }
+
 .toast {
   position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
   background: var(--surface2); border: 1px solid var(--border2); color: var(--text);
@@ -165,6 +193,11 @@ footer p { margin-bottom: 6px; }
     <span class="stamp" id="stamp">connecting…</span>
   </header>
 
+  <div class="outage" id="outage" role="alert" hidden>
+    <div class="what" id="outage-what"></div>
+    <div class="hint" id="outage-hint"></div>
+  </div>
+
   <div class="verdict" id="verdict">
     <span class="dot"></span>
     <div>
@@ -181,6 +214,11 @@ footer p { margin-bottom: 6px; }
   <div id="problems-wrap" hidden>
     <h2 id="problems-head">Needs attention</h2>
     <div id="problems"></div>
+  </div>
+
+  <div id="features-wrap" hidden>
+    <h2>Features</h2>
+    <div id="features"></div>
   </div>
 
   <h2>Services</h2>
@@ -305,6 +343,21 @@ function serviceAction(svc, action) {
   });
 }
 
+// A switch is kept for every later session; while a session runs it also starts or stops the service now.
+function featureAction(f) {
+  const svc = latest.services.find(s => s.key === f.key) || {};
+  const on = !f.on;
+  confirmAction({
+    title: `Turn ${on ? 'on' : 'off'} ${f.label}?`,
+    what: f.gives + (on && f.needs ? ' Needs: ' + f.needs : ''),
+    alarm: !on && svc.critical && latest.gspro.live ? 'GSPro is playing right now. ' + svc.loss : null,
+    cost: on ? 'It starts now if a session is running, and with every session after this. '
+               + (f.key === 'wire' ? svc.restart_cost || '' : '')
+             : 'It stops now, and stays off until you turn it on again. Nothing already captured is affected.',
+    onGo: () => post('/api/service/switch', { key: f.key, on }),
+  });
+}
+
 document.getElementById('btn-start-all').onclick = () => confirmAction({
   title: 'Start the session?',
   what: `Starts every service in the ${latest ? latest.profile : 'current'} profile and stops any it leaves out. `
@@ -339,7 +392,7 @@ function renderVerdict(data) {
   v.className = 'verdict ' + cls;
   document.getElementById('verdict-headline').textContent = text;
   document.getElementById('verdict-sub').textContent =
-    `${data.gspro.summary} · ${data.gspro.build} build · ${data.profile} profile · log written ${data.gspro.log_written}`;
+    `${data.gspro.summary} · ${data.gspro.build} · ${data.profile} profile · log written ${data.gspro.log_written}`;
 }
 
 // Collapses to one line once everything verifiable passes, so it stays out of
@@ -407,6 +460,30 @@ function actionButton(svc, action, cls) {
   b.disabled = busy;
   b.onclick = () => serviceAction(svc, action);
   return b;
+}
+
+function renderFeatures(data) {
+  const box = document.getElementById('features');
+  document.getElementById('features-wrap').hidden = !(data.features || []).length;
+  const focused = document.activeElement && document.activeElement.dataset.feature;
+  box.replaceChildren();
+  for (const f of data.features || []) {
+    const n = el('div', 'feature');
+    const body = el('div', 'body');
+    body.append(el('div', 'name', f.label), el('div', 'gives', f.gives));
+    if (!f.installed) body.append(el('div', 'needs', 'Not installed on this PC.'));
+    else if (!f.on && f.needs) body.append(el('div', 'needs', 'Needs: ' + f.needs));
+    const b = el('button', 'switch');
+    b.setAttribute('role', 'switch');
+    b.setAttribute('aria-checked', String(f.on));
+    b.setAttribute('aria-label', f.label);
+    b.dataset.feature = f.key;
+    b.disabled = busy || (!f.installed && !f.on);
+    b.onclick = () => featureAction(f);
+    n.append(body, b);
+    box.append(n);
+    if (focused === f.key) b.focus();      // the list is drawn again every poll
+  }
 }
 
 function renderServices(data) {
@@ -481,11 +558,21 @@ async function loadLog() {
   } catch (e) { /* the next poll will retry */ }
 }
 
+function renderOutage(data) {
+  const o = data.outage, box = document.getElementById('outage');
+  box.hidden = !(o && o.text);
+  if (box.hidden) return;
+  document.getElementById('outage-what').textContent = o.text;
+  document.getElementById('outage-hint').textContent = o.hint || '';
+}
+
 function render() {
   if (!latest) return;
+  renderOutage(latest);
   renderVerdict(latest);
   renderStartup(latest);
   renderProblems(latest);
+  renderFeatures(latest);
   renderServices(latest);
 }
 
@@ -501,11 +588,12 @@ async function refresh() {
     stamp.textContent = new Date().toLocaleTimeString();
   } catch (e) {
     // The panel losing its own server is information too -- say so plainly.
+    document.getElementById('outage').hidden = true;   // a stale outage line would be a guess now
     const v = document.getElementById('verdict');
     v.className = 'verdict bad';
     document.getElementById('verdict-headline').textContent = 'Health panel is not responding';
     document.getElementById('verdict-sub').textContent =
-      'This page cannot reach ops/supervisor.py. The services themselves may still be fine.';
+      'This page cannot reach bay-ops (supervisor.py). The services themselves may still be fine.';
     stamp.textContent = 'no connection';
   }
 }

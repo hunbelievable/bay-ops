@@ -198,6 +198,86 @@ class ProcessMatching(unittest.TestCase):
         self.assertEqual(health.pids_for(self.procs, "collector_beta.py"), [4])
 
 
+class TheRealServiceOnly(unittest.TestCase):
+    """A test copy of projector.py counted as a second projector. A service is its
+    configured script, started bare: a copy elsewhere, or the real file run with arguments, is not it."""
+
+    path = health.SCRIPT_PATHS["projector"]
+
+    def pids(self, *cmds):
+        procs = [(i + 1, "python.exe", c) for i, c in enumerate(cmds)]
+        with mock.patch.object(health, "parent_pids", lambda: {}):
+            return health.pids_for(procs, self.path)
+
+    def test_the_configured_path_matches(self):
+        self.assertEqual(self.pids(r"C:\Py\python.exe -u %s" % self.path), [1])
+        self.assertEqual(self.pids(r'"C:\Program Files\Py\python.exe" -X utf8 -u "%s"' % self.path), [1])
+
+    def test_the_path_as_the_launchers_write_it_matches(self):
+        dotted = health.PROJECT_DIR / ".." / health.PROJECT_DIR.name / "mcp" / "projector.py"
+        self.assertEqual(self.pids("python -u %s" % dotted), [1])                 # ..\ in the middle
+        self.assertEqual(self.pids(r"python mcp\projector.py"), [1])              # start_session.ps1, from bay-capture
+        self.assertEqual(self.pids("python -u %s" % str(self.path).upper()), [1])  # Windows paths ignore case
+
+    def test_a_copy_in_a_test_folder_is_not_the_projector(self):
+        self.assertEqual(self.pids(r"python -u C:\tmp\uat\mcp\projector.py",
+                                   r"python C:\x\bay-capture\tests\projector.py",
+                                   r"python -u %s" % self.path), [3])
+
+    def test_the_real_file_run_as_a_job_is_not_the_service(self):
+        self.assertEqual(self.pids("python -u %s --replay" % self.path,
+                                   "python %s --once" % self.path), [])
+
+    def test_a_module_or_code_run_is_never_a_service(self):
+        self.assertEqual(self.pids("python -m projector", 'python -c "import projector"', "python -"), [])
+
+    def test_every_service_has_a_path_inside_the_suite(self):
+        for key, path in health.SCRIPT_PATHS.items():
+            self.assertTrue(path.is_absolute(), key)
+            self.assertEqual(path.name, health.BY_KEY[key].script, key)
+        self.assertIs(manager.SCRIPTS, health.SCRIPTS)
+
+
+class Outage(unittest.TestCase):
+    """Every service down is said once, plainly, first. It only warns."""
+
+    def svc(self, key, state, critical=False, expected=True):
+        return {"key": key, "label": key.title(), "state": state, "expected": expected, "critical": critical,
+                "pids": [] if state == "down" else [1], "loss": "lost", "headline": state}
+
+    def test_everything_down_is_one_plain_critical_line_first(self):
+        services = [self.svc("collector_beta", "down", True), self.svc("api", "down"),
+                    self.svc("wire", "down", expected=False)]
+        o = health.outage(services, {"running": True})
+        self.assertTrue(o["all_down"])
+        self.assertIn("Every Ops service is down (2 of 2)", o["text"])
+        self.assertIn("Nothing restarts itself", o["hint"])
+        self.assertIn("rewrites its log", o["hint"])
+        probs = health.problems(services, {"running": True})
+        self.assertEqual((probs[0]["level"], probs[0]["text"]), ("critical", o["text"]))
+        self.assertFalse([p for p in probs if p["service"] in ("collector_beta", "api")])  # not repeated per service
+
+    def test_a_capture_service_down_is_named_with_the_rest_listed(self):
+        services = [self.svc("collector_beta", "down", True), self.svc("api", "idle")]
+        o = health.outage(services, {"running": False})
+        self.assertFalse(o["all_down"])
+        self.assertEqual(o["critical_down"], ["collector_beta"])
+        self.assertIn("1 capture service is down: Collector_Beta", o["text"])
+        probs = health.problems(services, {"running": False})
+        self.assertTrue(probs[0].get("outage"))
+        self.assertIn("collector_beta", [p["service"] for p in probs])
+
+    def test_running_or_only_optional_down_says_nothing(self):
+        self.assertIsNone(health.outage([self.svc("collector_beta", "idle", True), self.svc("api", "down")],
+                                        {"running": True})["text"])
+        self.assertIsNone(health.outage([], {"running": True})["text"])
+
+    def test_the_panel_shows_it_as_a_banner(self):
+        html = (ROOT / "panel.html").read_text(encoding="utf-8")
+        self.assertIn('id="outage"', html)
+        self.assertIn("renderOutage(latest)", html)
+
+
 class VirtualEnvironment(unittest.TestCase):
     """A venv's python.exe runs the real interpreter as a child with the same command line."""
 
@@ -238,7 +318,104 @@ class LeftOff(unittest.TestCase):
              "critical": False, "loss": ""}
         found = [p for p in health.problems([h], {"running": True}) if p["service"] == "wire"]
         self.assertEqual([p["level"] for p in found], ["warn"])
-        self.assertIn('"wire"', found[0]["hint"])
+        self.assertIn("Club data", found[0]["hint"])
+        with mock.patch.object(ops_config, "switches", lambda: {"wire": False}):       # switched off on purpose
+            self.assertEqual([p["level"] for p in health.problems([h], {"running": True})], ["info"])
+
+
+class CourseFolder(unittest.TestCase):
+    def look(self, *row):
+        h = {"key": "course", "label": "Course file collector", "state": "flowing", "expected": True, "pids": [1],
+             "critical": False, "loss": "", "detail": []}
+        with mock.patch.object(health, "qrow", lambda sql, params=(): row or None):
+            health._course_folder(h)
+        return h["detail"], [p["level"] for p in health.problems([h], {"running": True})]
+
+    def test_the_folder_in_gspros_log_is_followed_without_a_fuss(self):
+        self.assertEqual(self.look("D:\\Golf", "log", 1, "D:\\Golf", "D:\\Golf"),
+                         (["Reading D:\\Golf, the folder GSPro's log names."], []))
+        detail, levels = self.look("D:\\Golf", "log", 1, "D:\\Golf", "C:\\Courses")
+        self.assertIn("The setting says C:\\Courses", detail[1])
+        self.assertEqual(levels, [])
+
+    def test_a_folder_gspro_uses_that_cannot_be_reached_is_a_warning(self):
+        self.assertEqual(self.look("C:\\Courses", "config", 1, "E:\\Golf", "C:\\Courses")[1], ["warn"])
+
+    def test_not_known_yet_is_a_note_and_an_older_capture_says_nothing(self):
+        self.assertEqual(self.look("C:\\Courses", "config", 0, None, "C:\\Courses")[1], ["info"])
+        self.assertEqual(self.look(), ([], []))
+
+
+class Switches(unittest.TestCase):
+    """The panel's on/off switches for the optional services."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name in ("SWITCH_FILE", "PROFILE_FILE"):
+            p = mock.patch.object(ops_config, name, Path(folder.name) / "local" / name)
+            p.start()
+            self.addCleanup(p.stop)
+        self.running, self.log = {"projector"}, []
+        for name, fn in (("running_pids", lambda k, procs=None: [7] if k in self.running else []),
+                         ("start", lambda k, procs=None: self.log.append("start " + k)),
+                         ("stop", lambda k, procs=None: self.log.append("stop " + k))):
+            p = mock.patch.object(manager, name, fn)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(health, "scan_processes", lambda: [])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_on_starts_it_now_and_is_remembered(self):
+        self.assertIn("running", manager.switch("cpu", True))
+        self.assertEqual(self.log, ["start cpu"])
+        self.assertTrue(ops_config.enabled("cpu"))
+        self.assertIn("cpu", manager.expected_keys())
+
+    def test_on_without_a_session_waits_for_it(self):
+        self.running.clear()
+        self.assertIn("starts with the session", manager.switch("cpu", True))
+        self.assertEqual(self.log, [])
+        self.assertTrue(ops_config.enabled("cpu"))
+
+    def test_off_stops_it_and_goes_back_to_the_config(self):
+        manager.switch("cpu", True)
+        self.running.add("cpu")
+        manager.switch("cpu", False)
+        self.assertEqual(self.log, ["start cpu", "stop cpu"])
+        self.assertFalse(ops_config.enabled("cpu"))
+        self.assertEqual(ops_config.switches(), {})             # same as the config again: nothing kept
+
+    def test_off_wins_over_the_config_list(self):
+        listed = [*ops_config.get("services.enabled"), "tv"]
+        with mock.patch.dict(ops_config.CFG["services"], {"enabled": listed}):
+            self.assertTrue(ops_config.enabled("tv"))
+            manager.switch("tv", False)
+            self.assertFalse(ops_config.enabled("tv"))
+
+    def test_what_a_session_is_has_no_switch(self):
+        for key in ("collector_beta", "projector", "scoreboard", "nonsense", None):
+            with self.assertRaises(manager.ActionError):
+                manager.switch(key, False)
+        self.assertTrue(ops_config.enabled("projector"))
+
+    def test_an_app_that_is_not_there_cannot_be_switched_on(self):
+        with mock.patch.dict(manager.SCRIPTS, {"tv": "../nowhere/tv_server.py"}):
+            with self.assertRaises(manager.ActionError):
+                manager.switch("tv", True)
+        self.assertFalse(ops_config.enabled("tv"))
+
+    def test_a_damaged_file_leaves_the_config_standing(self):
+        ops_config.SWITCH_FILE.parent.mkdir(parents=True)
+        for text in ("{", "[]", '{"projector": false, "tv": "yes"}'):
+            ops_config.SWITCH_FILE.write_text(text, encoding="utf-8")
+            self.assertEqual(ops_config.switches(), {}, text)
+
+    def test_every_feature_is_described_for_the_panel(self):
+        self.assertEqual([f["key"] for f in health.features()], list(ops_config.FEATURES))
+        self.assertEqual(set(health.FEATURE_TEXT), set(ops_config.FEATURES))
+        self.assertTrue(set(ops_config.FEATURES) <= set(health.BY_KEY))
 
 
 class NewHealthChecks(unittest.TestCase):
